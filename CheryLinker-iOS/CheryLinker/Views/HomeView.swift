@@ -22,17 +22,11 @@ struct HomeView: View {
 
                     TyreRow(vehicle: model.vehicle)
 
-                    QuickActions { label, feature, fields in
+                    QuickActions(vehicle: model.vehicle) { label, feature, fields in
                         model.control(label: label, command: feature, params: fields)
-                    } onTip: { name in
-                        model.message = "「\(name)」云端暂无开放接口，需用官方 App 操作"
                     }
 
-                    EnergyCard(vehicle: model.vehicle)
-
                     DetailsCard(vehicle: model.vehicle)
-
-                    debugCard
 
                     footer
                 }
@@ -101,43 +95,6 @@ struct HomeView: View {
         .padding(.vertical, 4)
     }
 
-    private var debugCard: some View {
-        SectionCard(title: "接口调试", subtitle: "字段未识别时，可对照原始返回补充车型映射") {
-            HStack(spacing: 18) {
-                Button(model.rawExpanded ? "收起原始数据" : "查看原始数据") {
-                    withAnimation { model.rawExpanded.toggle() }
-                }
-                .font(.system(size: 13))
-                .foregroundColor(.clAccent)
-
-                if let raw = model.vehicle?.rawJSON {
-                    Button("复制") {
-                        UIPasteboard.general.string = raw
-                        model.message = "原始数据已复制"
-                    }
-                    .font(.system(size: 13))
-                    .foregroundColor(.clSub)
-                }
-                Spacer()
-            }
-
-            if model.rawExpanded {
-                Text(model.vehicle?.rawJSON ?? "暂无数据")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundColor(.clSub)
-                    .lineSpacing(3)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 8)
-                    .padding(10)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10)
-                            .fill(Color.black.opacity(0.35))
-                    )
-            }
-        }
-    }
-
     private var footer: some View {
         VStack(spacing: 6) {
             if let item = model.vehicles.first(where: { $0.vin == model.vin }) {
@@ -145,9 +102,6 @@ struct HomeView: View {
                     .font(.system(size: 11))
                     .foregroundColor(.clSub)
             }
-            Text("VIN \(model.vin)")
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundColor(.clSub.opacity(0.8))
             Text("数据直连奇瑞云端 · 非官方客户端")
                 .font(.system(size: 10))
                 .foregroundColor(.clSub.opacity(0.7))

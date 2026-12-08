@@ -50,6 +50,15 @@ final class AppConfig {
         set { defaults.set(newValue, forKey: "car_name") }
     }
 
+    /// 账号模式 = 走 chery-cloud-sdk；manual = 手动填 Token/VIN，仍走 cloudrive 通道。
+    var authMode: String {
+        get { defaults.string(forKey: "auth_mode") ?? "" }
+        set { defaults.set(newValue, forKey: "auth_mode") }
+    }
+
+    var isAccountMode: Bool { authMode == "account" }
+    var isManualMode: Bool { authMode == "manual" }
+
     var lastDataJSON: String {
         get { defaults.string(forKey: "last_data") ?? "" }
         set { defaults.set(newValue, forKey: "last_data") }
@@ -62,16 +71,21 @@ final class AppConfig {
     }
 
     var isConfigured: Bool {
-        !token.isEmpty && !secretKey.isEmpty && !vin.isEmpty
+        if isAccountMode { return KeychainStore.load() != nil && !vin.isEmpty }
+        return !token.isEmpty && !secretKey.isEmpty && !vin.isEmpty
     }
 
-    var hasSession: Bool { isConfigured }
+    var hasSession: Bool {
+        if isAccountMode { return KeychainStore.load() != nil }
+        return isConfigured
+    }
 
     func clear() {
         token = ""
         vin = ""
         uaaToken = ""
         refreshToken = ""
+        authMode = ""
         carName = "奇瑞汽车"
         lastDataJSON = ""
     }

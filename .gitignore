@@ -14,3 +14,6 @@ dist/*.ipa
 # 临时文件
 *.log
 *.tmp
+
+# 上游 SDK 的本地克隆（真正参与构建的是 CheryLinker-iOS/Packages/CheryVehicleSDK）
+vendor/

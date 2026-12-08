@@ -1,6 +1,7 @@
 import Foundation
 
-/// 车况 JSON 解析：不同车型字段名不一致，这里做多候选 + 模糊匹配。
+/// 车况解析：字段名按官方 App（cloudrive getVehicleConditionData）的下发键取值，
+/// 只对纯电/混动的电量类字段保留别名，其余不做模糊匹配，避免把不相干字段误读成车辆数据。
 enum VehicleParser {
 
     static func parse(root: [String: Any],
@@ -13,130 +14,117 @@ enum VehicleParser {
             for name in names {
                 if let value = fields[normalize(name)] { return value }
             }
-            for name in names {
-                let normalized = normalize(name)
-                for (key, value) in fields {
-                    if normalized.count >= 5 && (key.hasSuffix(normalized) || normalized.hasSuffix(key)) {
-                        return value
-                    }
-                    if normalized.count >= 8 && (key.contains(normalized) || normalized.contains(key)) {
-                        return value
-                    }
-                }
-            }
             return nil
         }
 
-        func text(_ names: [String]) -> String? {
-            guard let value = lookup(names) else { return nil }
-            guard let text = stringValue(value)?.trimmingCharacters(in: .whitespacesAndNewlines),
+        func textIn(_ names: [String]) -> String? {
+            guard let value = lookup(names),
+                  let text = stringValue(value)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !text.isEmpty else { return nil }
             return text
         }
 
-        func number(_ names: [String]) -> Double? {
-            guard let text = text(names) else { return nil }
+        func text(_ name: String) -> String? { textIn([name]) }
+
+        func numberIn(_ names: [String]) -> Double? {
+            guard let text = textIn(names) else { return nil }
             return Double(text.replacingOccurrences(of: ",", with: "."))
         }
 
-        /// 纯电车油量是无效哨兵值（65535 / 0xFFFF），超出 0..100 一律当无数据。
-        func percent(_ names: [String]) -> Double? {
-            guard let value = number(names), (0.0...100.0).contains(value) else { return nil }
-            return value
-        }
+        func number(_ name: String) -> Double? { numberIn([name]) }
 
-        func int(_ names: [String]) -> Int? {
-            guard let value = number(names) else { return nil }
+        func int(_ name: String) -> Int? {
+            guard let value = numberIn([name]) else { return nil }
             return Int(value)
         }
 
-        func bool(_ names: [String]) -> Bool? {
-            guard let raw = text(names)?.lowercased() else { return nil }
-            switch raw {
-            case "true", "1", "yes", "on", "open", "开启", "是", "在线":
-                return true
-            case "false", "0", "no", "off", "close", "closed", "关闭", "否", "离线":
-                return false
-            default:
-                return nil
-            }
+        /// 只过滤负数和非法值；0xFF 这类哨兵在按位判断的字段里单独处理，
+        /// 否则会把 29999 这样的里程/续航误当成无效值。
+        func valid(_ value: Double?) -> Double? {
+            guard let value, value.isFinite, value >= 0 else { return nil }
+            return value
         }
 
-        func text(_ names: String...) -> String? { text(names) }
-        func number(_ names: String...) -> Double? { number(names) }
-        func percent(_ names: String...) -> Double? { percent(names) }
-        func int(_ names: String...) -> Int? { int(names) }
-        func bool(_ names: String...) -> Bool? { bool(names) }
+        /// 0 = 关闭，其余非 0 = 开启；0xFF 视为无数据。
+        func isOpen(_ name: String) -> Bool? {
+            guard let raw = int(name) else { return nil }
+            if raw >= 255 { return nil }
+            return raw != 0
+        }
 
-        // doorLock: 0 = 已锁，1 = 未锁；车门字段 0 = 关闭。
+        /// 官方 1 = 在线 / 开启，0 = 离线 / 关闭。
+        func isOn(_ name: String) -> Bool? {
+            guard let raw = int(name) else { return nil }
+            if raw >= 255 { return nil }
+            return raw == 1
+        }
+
+        func percent(_ name: String) -> Double? {
+            guard let value = valid(number(name)), (0.0...100.0).contains(value) else { return nil }
+            return value
+        }
+
+        // 车锁：0 = 已闭锁，1 = 未闭锁
         let locked: Bool?
         switch int("doorLock") {
         case 0: locked = true
         case 1: locked = false
-        default: locked = bool("locked", "lockStatus", "centralLockStatus", "doorLockStatus")
+        default: locked = nil
         }
 
-        let doorKeys = ["frontLeftDoor", "frontRightDoor", "backLeftDoor", "backRightDoor", "trunkDoor", "hood"]
-        let doorStates = doorKeys.compactMap { int($0) }
-        let anyDoorOpen: Bool?
-        if doorStates.isEmpty {
-            anyDoorOpen = bool("doorOpen", "anyDoorOpen", "doorStatus")
+        // 电动尾门：liftgateState 0 = 关闭；缺失时退回 liftgateOperateState（2 = 关闭，1 = 开启）
+        let liftgateOpen: Bool?
+        if let state = int("liftgateState") {
+            liftgateOpen = state != 0
+        } else if let operate = int("liftgateOperateState") {
+            liftgateOpen = operate == 1
         } else {
-            anyDoorOpen = doorStates.contains { $0 != 0 }
+            liftgateOpen = nil
         }
 
-        let engineOn: Bool?
-        switch int("engineState", "powerOnSts") {
-        case 1: engineOn = true
-        case 0: engineOn = false
-        default: engineOn = bool("engineOn", "engineStatus")
+        // 座椅：0xFF = 该车不支持，0 = 关闭，其余 = 开启
+        func seatActive(_ keys: [String]) -> Bool? {
+            let values = keys.compactMap { int($0) }.filter { $0 < 255 }
+            guard !values.isEmpty else { return nil }
+            return values.contains { $0 != 0 }
         }
 
-        let charging: Bool?
-        switch int("chargingGun") {
-        case 1: charging = true
-        case 0: charging = false
-        default: charging = bool("charging", "chargeStatus", "chargingStatus", "isCharging")
-        }
+        func value2(_ name: String) -> Double? { valid(number(name)) }
+
+        let seatHeat = seatActive(["lSeatHeatingState2", "rSeatHeatingState2", "pSeatHeatingState", "dSeatHeatingState"])
+        let seatVent = seatActive(["lSeatVentilateState2", "rSeatVentilateState2", "pSeatVentilateState", "dSeatVentilateState"])
 
         return VehicleData(
-            carName: text("carName", "vehicleName", "nickName", "modelName") ?? fallbackName,
-            vin: text("vin") ?? fallbackVin,
-            rangeKm: int("comprehensiveMileageCltc", "electricitymileageCltc", "comprehensiveMileage",
-                         "comprehensiveMileageWltc", "drivingRange", "enduranceMileage",
-                         "remainingMileage", "totalRange"),
-            fuelRangeKm: int("fuelRange", "fuelEnduranceMileage", "oilEnduranceMileage"),
-            electricRangeKm: int("electricitymileageCltc", "pureElectricRange", "electricitymileageWltc",
-                                 "electricRange", "evRange", "batteryRange", "electricEnduranceMileage"),
-            fuelPercent: percent("fuelPercent", "fuelLevel", "remainingFuel", "oilPercent",
-                                 "oilSurplus", "fuelLevelPrc"),
-            batteryPercent: percent("electricitySurplus", "soc", "batteryPercent", "electricPercent",
-                                    "remainingPower", "batterySoc", "batteryPackPrc"),
-            odometerKm: number("odometer", "totalMileage", "mileage", "travelMileage"),
-            fuelConsumption: number("avgFuelConsumption", "averageFuelConsumption", "fuelConsumption")
-                .flatMap { $0 > 0 ? $0 : nil },
-            speed: number("speedCar", "speed", "vehicleSpeed"),
+            carName: textIn(["carName", "vehicleName", "nickName"]) ?? fallbackName,
+            vin: textIn(["vin"]) ?? fallbackVin,
+            speed: valid(number("speedCar")),
+            odometerKm: valid(number("odometer")),
+            rangeKm: valid(number("mileageSurplus") ?? number("comprehensiveMileageCltc")).map { Int($0) },
+            fuelPercent: percent("oilSurplus") ?? percent("electricitySurplus"),
+            averageFuel: valid(number("averageFuel")).flatMap { $0 > 0 ? $0 : nil },
+            electric: number("oilSurplus") == nil && number("electricitySurplus") != nil,
             locked: locked,
-            anyDoorOpen: anyDoorOpen,
-            engineOn: engineOn,
-            online: bool("online", "onlineStatus", "isOnline"),
-            charging: charging,
-            interiorTemperature: number("inCarTemperature", "interiorTemperature", "insideTemperature"),
-            exteriorTemperature: number("exteriorTemperature", "outdoorTemperature", "outsideTemperature"),
-            frontLeftTyre: number("leftFrontTyrekPa", "frontLeftTyrePressure", "flTirePressure",
-                                  "leftFrontTirePressure", "tirePressureFl"),
-            frontRightTyre: number("rightFrontTyrekPa", "frontRightTyrePressure", "frTirePressure",
-                                   "rightFrontTirePressure", "tirePressureFr"),
-            rearLeftTyre: number("leftRearTyrekPa", "rearLeftTyrePressure", "rlTirePressure",
-                                 "leftRearTirePressure", "tirePressureRl"),
-            rearRightTyre: number("rightRearTyrekPa", "rearRightTyrePressure", "rrTirePressure",
-                                  "rightRearTirePressure", "tirePressureRr"),
-            latitude: number("lat", "latitude"),
-            longitude: number("lon", "lng", "longitude"),
+            engineOn: isOpen("engineState"),
+            online: isOn("online"),
+            doors: ["frontLeftDoor", "frontRightDoor", "backLeftDoor", "backRightDoor"].map { isOpen($0) },
+            trunkOpen: isOpen("trunkDoor"),
+            hoodOpen: isOpen("hood"),
+            liftgateOpen: liftgateOpen,
             windowStates: ["frontLeftWindowState", "frontRightWindowState",
                            "backLeftWindowState", "backRightWindowState"].map { int($0) },
             sunroofState: int("sunroofState"),
-            updateTime: text("time", "updateTime", "dataTime", "lastUpdateTime", "uploadTime"),
+            tyrePressure: ["lFrontTyre", "rFrontTyre", "lRearTyre", "rRearTyre"].map { value2($0) },
+            tyreTemp: ["lFrontTyreTemp", "rFrontTyreTemp", "lRearTyreTemp", "rRearTyreTemp"].map { value2($0) },
+            airOn: isOpen("airState"),
+            airTempLeft: valid(number("lAreaTemp")),
+            airTempRight: valid(number("rAreaTemp")),
+            airPurOn: isOpen("airPur"),
+            frontWindowHeatOn: isOpen("fWinHeatingState"),
+            seatHeatOn: seatHeat,
+            seatVentOn: seatVent,
+            latitude: valid(number("lat")),
+            longitude: valid(number("lon")),
+            updateTime: textIn(["time", "systemDatetime"]),
             rawJSON: prettyJSON(root)
         )
     }

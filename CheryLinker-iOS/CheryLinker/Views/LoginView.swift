@@ -116,6 +116,11 @@ struct LoginView: View {
             }
             .scrollDismissesKeyboard(.interactively)
         }
+        .fullScreenCover(isPresented: $model.captchaPresented) {
+            if let session = model.sliderSession {
+                CherySliderGate(session: session, onFinish: model.finishCaptcha)
+            }
+        }
     }
 
     private var canSendCode: Bool {

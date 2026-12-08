@@ -1,3 +1,4 @@
+import CheryVehicleSDK
 import Foundation
 import SwiftUI
 
@@ -14,17 +15,19 @@ final class AppViewModel: ObservableObject {
     @Published var vehicle: VehicleData?
     @Published var loading = false
     @Published var message = ""
-    @Published var rawExpanded = false
 
     @Published var codeSending = false
     @Published var codeCooldown = 0
     @Published var loginLoading = false
     @Published var authMessage = ""
+    @Published var captchaPresented = false
+    @Published var sliderSession: SliderSession?
 
     @Published var heroStyle: Int
 
     private let config = AppConfig.shared
     private var codeTask: Task<Void, Never>?
+    private var pendingMobile = ""
 
     init() {
         phone = config.phone
@@ -33,6 +36,12 @@ final class AppViewModel: ObservableObject {
         vin = config.vin
         carName = config.carName
         heroStyle = config.heroStyle
+
+        // 旧版账号登录只存了 uaaToken：升级后统一转账号模式，Keychain 里没有 SDK 会话，重新登录一次即可。
+        if !config.uaaToken.isEmpty && config.authMode.isEmpty {
+            config.authMode = "account"
+        }
+
         needsLogin = !config.hasSession
 
         if let data = config.lastDataJSON.data(using: .utf8),
@@ -40,13 +49,14 @@ final class AppViewModel: ObservableObject {
             vehicle = VehicleParser.parse(root: root, fallbackName: config.carName, fallbackVin: config.vin)
         }
 
-        // 上次已拿到账号 token 但没完成车辆绑定：静默续上，不再发短信。
-        if !config.uaaToken.isEmpty && !config.hasSession {
-            Task { await resumeBind() }
+        // Keychain 里还有 SDK 会话：直接续上车辆列表和车况，不需要再发短信。
+        if config.isAccountMode, CheryCloud.shared.hasSession {
+            Task { await restoreAccount() }
         }
     }
 
     var isConfigured: Bool { config.isConfigured }
+    var isAccountMode: Bool { config.isAccountMode }
 
     // MARK: - 登录
 
@@ -58,11 +68,39 @@ final class AppViewModel: ObservableObject {
         }
         guard !codeSending, codeCooldown == 0 else { return }
 
+        // 每次发码都新建一次性滑块会话，回调成功后由本次操作消费。
+        do {
+            sliderSession = try CheryCloud.shared.startSlider(phone: mobile)
+            pendingMobile = mobile
+            authMessage = ""
+            captchaPresented = true
+        } catch {
+            authMessage = CheryCloud.describe(error)
+        }
+    }
+
+    /// 滑块页回调：失败表示用户取消、超时或页面异常，都不发短信。
+    func finishCaptcha(_ result: Result<SliderSession, Error>) {
+        captchaPresented = false
+        sliderSession = nil
+
+        switch result {
+        case .failure:
+            authMessage = "已取消安全验证"
+        case .success(let session):
+            sendCode(with: session)
+        }
+    }
+
+    private func sendCode(with slider: SliderSession) {
+        let mobile = pendingMobile
+        guard mobile.count == 11 else { return }
+
         Task {
             codeSending = true
             authMessage = "正在发送验证码…"
             do {
-                try await UaaApi().sendLoginCode(mobile: mobile)
+                try await CheryCloud.shared.sendCode(phone: mobile, slider: slider)
                 phone = mobile
                 config.phone = mobile
                 codeSending = false
@@ -70,7 +108,7 @@ final class AppViewModel: ObservableObject {
                 startCooldown()
             } catch {
                 codeSending = false
-                authMessage = friendly(error)
+                authMessage = CheryCloud.describe(error)
             }
         }
     }
@@ -81,7 +119,8 @@ final class AppViewModel: ObservableObject {
             authMessage = "请输入 11 位手机号"
             return
         }
-        guard code.trimmingCharacters(in: .whitespaces).count >= 4 else {
+        let trimmed = code.trimmingCharacters(in: .whitespaces)
+        guard trimmed.count >= 4 else {
             authMessage = "请输入短信验证码"
             return
         }
@@ -91,62 +130,52 @@ final class AppViewModel: ObservableObject {
             loginLoading = true
             authMessage = "正在登录…"
             do {
-                let session = try await UaaApi().loginByCode(mobile: mobile, code: code.trimmingCharacters(in: .whitespaces))
-                config.uaaToken = session.accessToken
-                config.refreshToken = session.refreshToken
-                config.phone = mobile
+                // SDK 里 template 是 register_verification_code，验证码登录字段是 verificationCode。
+                try await CheryCloud.shared.login(phone: mobile, code: trimmed)
                 phone = mobile
-                await bindVehicles(accessToken: session.accessToken)
+                config.phone = mobile
+                config.authMode = "account"
+                await loadVehiclesAndState()
             } catch {
                 loginLoading = false
-                authMessage = friendly(error)
+                authMessage = CheryCloud.describe(error)
             }
         }
     }
 
-    /// 用已保存的账号 token 重新完成车辆绑定，不需要验证码。
-    private func resumeBind() async {
+    private func restoreAccount() async {
         loginLoading = true
         authMessage = "正在恢复上次登录…"
-        await bindVehicles(accessToken: config.uaaToken)
+        await loadVehiclesAndState()
     }
 
-    private func bindVehicles(accessToken: String) async {
+    private func loadVehiclesAndState() async {
         do {
-            let list = (try? await UaaApi().vehicleList(accessToken: accessToken)) ?? []
+            let list = try await CheryCloud.shared.vehicles()
             vehicles = list
-            if let target = list.first {
-                authMessage = "正在绑定 \(target.name)…"
-            } else {
-                authMessage = "正在获取车辆凭证…"
+            guard let target = list.first(where: { $0.isDefault }) ?? list.first else {
+                loginLoading = false
+                needsLogin = false
+                authMessage = ""
+                message = "登录成功，但账号下未找到车辆，请在设置里手动填写 VIN"
+                return
             }
 
-            let tsp = try await UaaApi().tspToken(accessToken: accessToken)
-            config.token = tsp
-            token = tsp
-            if config.secretKey.isEmpty { config.secretKey = AppConfig.defaultSecretKey }
-            secretKey = config.secretKey
-
-            if let target = list.first {
-                config.vin = target.vin
-                config.carName = target.name
-                vin = target.vin
-                carName = target.name
-            }
+            authMessage = "正在绑定 \(target.name)…"
+            config.vin = target.vin
+            config.carName = target.name
+            vin = target.vin
+            carName = target.name
             needsLogin = false
             loginLoading = false
             authMessage = ""
 
-            guard !list.isEmpty else {
-                message = "登录成功，但账号下未找到车辆，请在设置里手动填写 VIN"
-                return
-            }
             try await loadVehicle()
             message = "登录成功，车辆状态已更新"
             Haptics.success()
         } catch {
             loginLoading = false
-            let text = friendly(error)
+            let text = CheryCloud.describe(error)
             if config.hasSession {
                 needsLogin = false
                 message = text
@@ -170,20 +199,6 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    private func friendly(_ error: Error) -> String {
-        let raw = (error as? APIError)?.message ?? error.localizedDescription
-        if raw.contains("sms.captcha.only.three") {
-            return "验证码发送过于频繁（1 小时最多 3 条），稍后再试；之前收到的验证码仍可直接登录"
-        }
-        if raw.lowercased().contains("captcha") {
-            return "验证码错误或已过期，请重新获取"
-        }
-        if raw.contains("A00082") {
-            return "已有指令正在下发，请稍后再试"
-        }
-        return raw.isEmpty ? "操作失败，请重试" : raw
-    }
-
     // MARK: - 车况
 
     func refresh() async {
@@ -197,15 +212,20 @@ final class AppViewModel: ObservableObject {
             try await loadVehicle()
             message = "车辆状态已更新"
         } catch {
-            message = friendly(error)
+            message = CheryCloud.describe(error)
         }
         loading = false
     }
 
     private func loadVehicle() async throws {
-        let body = try await CheryApi().condition(token: config.token,
-                                                  vin: config.vin)
-        let parsed = VehicleParser.parse(root: body, fallbackName: config.carName, fallbackVin: config.vin)
+        let root: [String: Any]
+        if config.isAccountMode {
+            root = try await CheryCloud.shared.state(vin: config.vin)
+        } else {
+            root = try await CheryApi().condition(token: config.token, vin: config.vin)
+        }
+
+        let parsed = VehicleParser.parse(root: root, fallbackName: config.carName, fallbackVin: config.vin)
         config.lastDataJSON = parsed.rawJSON
         config.carName = parsed.carName
         carName = parsed.carName
@@ -226,10 +246,17 @@ final class AppViewModel: ObservableObject {
             message = "正在下发「\(label)」…"
             Haptics.tap()
             do {
-                let result = try await CheryApi().sendControl(token: config.token,
+                let result: String
+                if config.isAccountMode {
+                    result = try await CheryCloud.shared.control(command: command,
+                                                                 params: params,
+                                                                 vin: config.vin)
+                } else {
+                    result = try await CheryApi().sendControl(token: config.token,
                                                               vin: config.vin,
                                                               command: command,
                                                               params: params)
+                }
                 try? await loadVehicle()
 
                 // 解锁/上锁再用车况里的 doorLock 复核一次，避免只报云端回执。
@@ -249,7 +276,7 @@ final class AppViewModel: ObservableObject {
                 }
                 Haptics.success()
             } catch {
-                message = friendly(error)
+                message = CheryCloud.describe(error)
                 Haptics.warning()
             }
             loading = false
@@ -272,7 +299,7 @@ final class AppViewModel: ObservableObject {
                 try await loadVehicle()
                 message = "已切换到 \(item.name)"
             } catch {
-                message = friendly(error)
+                message = CheryCloud.describe(error)
             }
             loading = false
         }
@@ -295,6 +322,7 @@ final class AppViewModel: ObservableObject {
         config.token = trimmedToken
         config.secretKey = trimmedSecret.isEmpty ? AppConfig.defaultSecretKey : trimmedSecret
         config.vin = trimmedVIN
+        config.authMode = "manual"
         token = trimmedToken
         secretKey = config.secretKey
         vin = trimmedVIN
@@ -303,19 +331,12 @@ final class AppViewModel: ObservableObject {
         Task {
             loading = true
             message = "正在读取车辆状态…"
-            let list = (try? await CheryApi().vehicleList(token: trimmedToken, vin: trimmedVIN)) ?? []
-            if !list.isEmpty { vehicles = list }
-            if let match = list.first(where: { $0.vin == trimmedVIN }) {
-                config.carName = match.name
-                carName = match.name
-            }
             do {
                 try await loadVehicle()
                 message = "车辆状态已更新"
-                rawExpanded = false
                 Haptics.success()
             } catch {
-                message = friendly(error)
+                message = CheryCloud.describe(error)
             }
             loading = false
         }
@@ -328,6 +349,7 @@ final class AppViewModel: ObservableObject {
 
     /// 高级入口：不登录，直接进入手动填凭据模式。
     func useManualConfig() {
+        config.authMode = "manual"
         needsLogin = false
         authMessage = ""
         message = "请在设置中填写 NTSP Token、secretKey 与 17 位 VIN"
@@ -344,6 +366,7 @@ final class AppViewModel: ObservableObject {
         carName = "奇瑞汽车"
         authMessage = "已退出登录"
         needsLogin = true
+        Task { await CheryCloud.shared.logout() }
     }
 
     func clearMessage() {

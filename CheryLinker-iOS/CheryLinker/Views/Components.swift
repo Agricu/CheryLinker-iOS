@@ -14,13 +14,15 @@ struct HeroCard: View {
         return locked ? "已闭锁" : "未闭锁"
     }
 
-    private var interiorText: String {
-        guard let value = Fmt.number(vehicle?.interiorTemperature) else { return "--°C" }
-        return "\(value)°C"
+    private var airText: String {
+        guard let on = vehicle?.airOn else { return "--" }
+        guard on else { return "已关闭" }
+        if let temp = Fmt.number(vehicle?.airTempLeft) { return "\(temp)°C" }
+        return "已开启"
     }
 
     private var rangeText: String {
-        guard let range = vehicle?.displayRangeKm else { return "--" }
+        guard let range = vehicle?.rangeKm else { return "--" }
         return "\(range)"
     }
 
@@ -63,7 +65,7 @@ struct HeroCard: View {
                         HStack(spacing: 0) {
                             Text("车锁 \(lockedText)")
                             Text("  ·  ")
-                            Text("车内 \(interiorText)")
+                            Text("空调 \(airText)")
                         }
                         .font(.system(size: 12))
                         .foregroundColor(.clSub)
@@ -149,45 +151,61 @@ struct CircleAction: View {
     }
 }
 
-// MARK: - 胎压 / 快捷操作
+// MARK: - 胎压
 
 struct TyreRow: View {
     let vehicle: VehicleData?
 
+    private let labels = ["左前", "右前", "左后", "右后"]
+
     var body: some View {
         HStack(spacing: 0) {
-            tyre("左前", vehicle?.frontLeftTyre)
-            tyre("右前", vehicle?.frontRightTyre)
-            tyre("左后", vehicle?.rearLeftTyre)
-            tyre("右后", vehicle?.rearRightTyre)
+            ForEach(0..<4, id: \.self) { index in
+                tyre(index)
+            }
         }
         .padding(.vertical, 15)
         .frame(maxWidth: .infinity)
         .background(RoundedRectangle(cornerRadius: 18).fill(Color.clCard))
     }
 
-    private func tyre(_ label: String, _ value: Double?) -> some View {
-        VStack(spacing: 5) {
-            Text(label)
+    private func tyre(_ index: Int) -> some View {
+        let pressure: Double? = {
+            guard let list = vehicle?.tyrePressure, index < list.count else { return nil }
+            return list[index]
+        }()
+        let temp: Double? = {
+            guard let list = vehicle?.tyreTemp, index < list.count else { return nil }
+            return list[index]
+        }()
+
+        return VStack(spacing: 5) {
+            Text(labels[index])
                 .font(.system(size: 11))
                 .foregroundColor(.clSub)
-            Text(value.flatMap(Fmt.number).map { "\($0) kPa" } ?? "--")
+            Text(pressure.flatMap(Fmt.number).map { "\($0) bar" } ?? "--")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundColor(.clText)
+            Text(temp.flatMap(Fmt.number).map { "\($0)°C" } ?? "--")
+                .font(.system(size: 10))
+                .foregroundColor(.clSub)
         }
         .frame(maxWidth: .infinity)
     }
 }
 
+// MARK: - 快捷控制
+
 struct QuickActions: View {
+    let vehicle: VehicleData?
     let onControl: (String, String, [String: String]) -> Void
-    let onTip: (String) -> Void
 
     var body: some View {
         VStack(spacing: 10) {
             HStack(spacing: 10) {
-                ActionTile(icon: "snowflake", label: "空调", height: 92) {
-                    onControl("空调", "airState", ["airState": "1"])
+                ActionTile(icon: "snowflake", label: vehicle?.airOn == true ? "关空调" : "开空调", height: 92) {
+                    let action = vehicle?.airOn == true ? "0" : "1"
+                    onControl(vehicle?.airOn == true ? "关空调" : "开空调", "airState", ["airState": action])
                 }
                 ActionTile(icon: "speaker.wave.2.fill", label: "鸣笛寻车", height: 92) {
                     onControl("鸣笛寻车", "findCar", ["findCar": "1"])
@@ -201,7 +219,9 @@ struct QuickActions: View {
                 ActionTile(icon: "car.window.left", label: "开窗通风", height: 108) {
                     onControl("开窗通风", "windowState", ["windowState": "1"])
                 }
-                ActionTile(icon: "car.fill", label: "一键备车", height: 108) { onTip("一键备车") }
+                ActionTile(icon: "circle.grid.cross", label: "关闭天窗", height: 108) {
+                    onControl("关闭天窗", "sunroofOperateState", ["sunroofOperateState": "1"])
+                }
             }
         }
     }
@@ -231,114 +251,50 @@ struct ActionTile: View {
     }
 }
 
-// MARK: - 能源与详情
-
-struct EnergyCard: View {
-    let vehicle: VehicleData?
-
-    private var battery: Double? { normalize(vehicle?.batteryPercent) }
-    private var fuel: Double? { normalize(vehicle?.fuelPercent) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text("能源状态")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundColor(.clText)
-                Spacer()
-                if let charging = vehicle?.charging {
-                    Text(charging ? "正在充电" : "未在充电")
-                        .font(.system(size: 11))
-                        .foregroundColor(charging ? .clMint : .clSub)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.06)))
-                }
-            }
-
-            if let battery {
-                EnergyLine(label: "动力电池", percent: battery, range: vehicle?.electricRangeKm, color: .clAccent)
-            }
-            if let fuel {
-                EnergyLine(label: "燃油", percent: fuel, range: vehicle?.fuelRangeKm,
-                           color: Color(hex: 0xF2C66D))
-            }
-            if battery == nil && fuel == nil {
-                Text("该车型暂未返回油量或电量字段")
-                    .font(.system(size: 12))
-                    .foregroundColor(.clSub)
-            }
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 20).fill(Color.clCardDeep))
-    }
-
-    private func normalize(_ value: Double?) -> Double? {
-        guard let value, (0.0...100.0).contains(value) else { return nil }
-        return value
-    }
-}
-
-struct EnergyLine: View {
-    let label: String
-    let percent: Double
-    let range: Int?
-    let color: Color
-
-    var body: some View {
-        VStack(spacing: 9) {
-            HStack {
-                Text(label)
-                    .font(.system(size: 13))
-                    .foregroundColor(.clText)
-                Spacer()
-                Text((range.map { "\($0) km  /  " } ?? "") + "\(Int(percent.rounded()))%")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(.clText)
-            }
-
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.07))
-                    Capsule()
-                        .fill(LinearGradient(colors: [color, color.opacity(0.55)],
-                                             startPoint: .leading, endPoint: .trailing))
-                        .frame(width: max(geo.size.width * percent / 100, 4))
-                }
-            }
-            .frame(height: 8)
-        }
-    }
-}
+// MARK: - 车辆信息
 
 struct DetailsCard: View {
     let vehicle: VehicleData?
+
+    private struct Row {
+        let label: String
+        let value: String?
+    }
 
     private var subtitleText: String? {
         guard let time = vehicle?.updateTime else { return nil }
         return "车况时间 \(time)"
     }
 
-    private var metrics: [(String, String?)] {
+    private var sections: [(String, [Row])] {
         [
-            ("行驶里程", number(vehicle?.odometerKm, " km")),
-            ("平均油耗", number(vehicle?.fuelConsumption, " L/100km")),
-            ("当前车速", number(vehicle?.speed, " km/h")),
-            ("车锁", flag(vehicle?.locked, "已闭锁", "未闭锁")),
-            ("车门", flag(vehicle?.anyDoorOpen, "有车门开启", "全部关闭")),
-            ("引擎", flag(vehicle?.engineOn, "已启动", "已熄火")),
-            ("在线状态", flag(vehicle?.online, "在线", "离线")),
-            ("车内温度", number(vehicle?.interiorTemperature, " °C")),
-            ("车窗", windowText),
-            ("天窗", sunroofText)
+            ("行驶", [
+                Row(label: "当前车速", value: number(vehicle?.speed, " km/h")),
+                Row(label: "总里程", value: number(vehicle?.odometerKm, " km")),
+                Row(label: "剩余续航", value: vehicle?.rangeKm.map { "\($0) km" }),
+                Row(label: "平均油耗", value: number(vehicle?.averageFuel, " L/100km")),
+                Row(label: vehicle?.electric == true ? "电量" : "油量", value: vehicle?.fuelPercent.map { "\(Int($0.rounded()))%" }),
+                Row(label: "在线状态", value: flag(vehicle?.online, "在线", "离线"))
+            ]),
+            ("车身", [
+                Row(label: "车锁", value: flag(vehicle?.locked, "已闭锁", "未闭锁")),
+                Row(label: "引擎", value: flag(vehicle?.engineOn, "已启动", "已熄火")),
+                Row(label: "车门", value: doorText),
+                Row(label: "车窗", value: windowText),
+                Row(label: "天窗", value: sunroofText),
+                Row(label: "后备箱", value: flag(vehicle?.trunkOpen, "已开启", "已关闭")),
+                Row(label: "引擎盖", value: flag(vehicle?.hoodOpen, "已开启", "已关闭")),
+                Row(label: "电动尾门", value: flag(vehicle?.liftgateOpen, "已开启", "已关闭"))
+            ]),
+            ("空调与座椅", [
+                Row(label: "空调", value: flag(vehicle?.airOn, "已开启", "已关闭")),
+                Row(label: "主驾温度", value: number(vehicle?.airTempLeft, "°C")),
+                Row(label: "副驾温度", value: number(vehicle?.airTempRight, "°C")),
+                Row(label: "前挡风加热", value: flag(vehicle?.frontWindowHeatOn, "已开启", "已关闭")),
+                Row(label: "座椅加热", value: seatText(vehicle?.seatHeatOn)),
+                Row(label: "座椅通风", value: seatText(vehicle?.seatVentOn))
+            ])
         ]
-    }
-
-    private var rows: [[(String, String?)]] {
-        stride(from: 0, to: metrics.count, by: 2).map {
-            Array(metrics[$0..<min($0 + 2, metrics.count)])
-        }
     }
 
     private func number(_ value: Double?, _ suffix: String) -> String? {
@@ -346,12 +302,28 @@ struct DetailsCard: View {
         return text + suffix
     }
 
+    /// 座椅相关字段官方用 0xFF 表示该车不支持，统一显示为「不支持」。
+    private func seatText(_ value: Bool?) -> String {
+        guard let value else { return "不支持" }
+        return value ? "已开启" : "已关闭"
+    }
+
     private func flag(_ value: Bool?, _ yes: String, _ no: String) -> String? {
         guard let value else { return nil }
         return value ? yes : no
     }
 
-    /// 四窗按 左前/右前/左后/右后 顺序，官方取值 2=关闭、1=开启，0 视为关闭（数据缺失时不臆测）。
+    private var doorText: String? {
+        guard let vehicle, !vehicle.doors.isEmpty else { return nil }
+        let names = ["左前", "右前", "左后", "右后"]
+        if let any = vehicle.anyDoorOpen, any == false { return "全部关闭" }
+        let opened = vehicle.doors.enumerated()
+            .filter { $0.element == true }
+            .map { names[$0.offset] }
+        return opened.isEmpty ? "全部关闭" : "\(opened.joined(separator: "、"))开启"
+    }
+
+    /// 四窗按 左前/右前/左后/右后 顺序，官方取值 2=关闭、1=开启，0 视为关闭。
     private var windowText: String? {
         guard let vehicle, !vehicle.windowStates.isEmpty else { return nil }
         let raw = vehicle.windowStates.map { $0.map(String.init) ?? "-" }.joined(separator: ",")
@@ -363,7 +335,7 @@ struct DetailsCard: View {
         return opened.isEmpty ? "全部关闭" : "\(opened.joined(separator: "、"))未关"
     }
 
-    /// 天窗官方取值 1=关闭、0=开启、2=翘起（状态未知时只显示原始值）。
+    /// 天窗官方取值 1=关闭、0=开启、2=翘起。
     private var sunroofText: String? {
         guard let state = vehicle?.sunroofState else { return nil }
         switch state {
@@ -375,51 +347,58 @@ struct DetailsCard: View {
     }
 
     var body: some View {
-        SectionCard(title: "车辆详情", subtitle: subtitleText) {
-            VStack(spacing: 0) {
-                ForEach(rows.indices, id: \.self) { index in
-                    if index > 0 {
-                        Rectangle()
-                            .fill(Color.clLine)
-                            .frame(height: 1)
-                            .padding(.vertical, 2)
-                    }
-                    HStack(spacing: 12) {
-                        ForEach(rows[index].indices, id: \.self) { slot in
-                            metric(rows[index][slot])
-                        }
-                        if rows[index].count == 1 {
-                            Spacer().frame(maxWidth: .infinity)
-                        }
-                    }
-                    .padding(.vertical, 9)
-                }
-            }
+        SectionCard(title: "车辆信息", subtitle: subtitleText) {
+            VStack(alignment: .leading, spacing: 14) {
+                ForEach(sections.indices, id: \.self) { index in
+                    let section = sections[index]
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(section.0)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.clAccent)
 
-            if let location = vehicle?.locationText {
-                Rectangle()
-                    .fill(Color.clLine)
-                    .frame(height: 1)
-                    .padding(.vertical, 4)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("车辆位置")
-                        .font(.system(size: 11))
-                        .foregroundColor(.clSub)
-                    Text(location)
-                        .font(.system(size: 14))
-                        .foregroundColor(.clText)
+                        let rows = grid(section.1)
+                        ForEach(rows.indices, id: \.self) { rowIndex in
+                            HStack(spacing: 12) {
+                                ForEach(rows[rowIndex].indices, id: \.self) { slot in
+                                    metric(rows[rowIndex][slot])
+                                }
+                                if rows[rowIndex].count == 1 {
+                                    Spacer().frame(maxWidth: .infinity)
+                                }
+                            }
+                        }
+                    }
                 }
-                .padding(.top, 8)
+
+                if let location = vehicle?.locationText {
+                    Rectangle()
+                        .fill(Color.clLine)
+                        .frame(height: 1)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("车辆位置")
+                            .font(.system(size: 11))
+                            .foregroundColor(.clSub)
+                        Text(location)
+                            .font(.system(size: 14))
+                            .foregroundColor(.clText)
+                    }
+                }
             }
         }
     }
 
-    private func metric(_ item: (String, String?)) -> some View {
+    private func grid(_ rows: [Row]) -> [[Row]] {
+        stride(from: 0, to: rows.count, by: 2).map {
+            Array(rows[$0..<min($0 + 2, rows.count)])
+        }
+    }
+
+    private func metric(_ item: Row) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(item.0)
+            Text(item.label)
                 .font(.system(size: 11))
                 .foregroundColor(.clSub)
-            Text(item.1 ?? "--")
+            Text(item.value ?? "--")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundColor(.clText)
                 .lineLimit(1)

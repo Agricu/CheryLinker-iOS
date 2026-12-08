@@ -43,7 +43,7 @@ struct SettingsView: View {
                     Text(model.phone.isEmpty ? "未登录" : maskedPhone)
                         .font(.system(size: 15, weight: .medium))
                         .foregroundColor(.clText)
-                    Text(model.isConfigured ? "NTSP 凭证有效" : "缺少车辆凭证")
+                    Text(model.isAccountMode ? (model.isConfigured ? "SDK 账号会话有效" : "尚未绑定车辆") : (model.isConfigured ? "NTSP 凭证有效" : "缺少车辆凭证"))
                         .font(.system(size: 11))
                         .foregroundColor(.clSub)
                 }
@@ -168,7 +168,7 @@ struct SettingsView: View {
     }
 
     private var aboutCard: some View {
-        SectionCard(title: "关于", subtitle: "Chery Linker iOS 1.0.0") {
+        SectionCard(title: "关于", subtitle: "Chery Linker iOS 1.3.0") {
             Text("""
             本 App 是个人兴趣项目，非奇瑞官方客户端。所有接口来自官方 App 的逆向分析，可能随时失效。
             车控返回成功只代表云端已受理，车辆是否执行以实车状态为准。
